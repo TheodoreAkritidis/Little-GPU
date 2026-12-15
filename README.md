@@ -27,6 +27,8 @@ Compared with the original tiny-gpu, on the same 9 test kernels with the same co
 - [ISA](#isa)
 - [Results](#results)
 - [Running the simulations](#running-the-simulations)
+- [Synthesis in Vivado](#synthesis-in-vivado)
+- [Repository layout](#repository-layout)
 - [Limitations](#limitations)
 - [Credits](#credits)
 
@@ -71,6 +73,8 @@ Default configuration (`src/gpu.sv`): 2 cores, 4 threads per block, 8-bit data, 
 Each core has one fetcher, one decoder, one branch unit and one forward unit, plus a register file,
 ALU and LSU per thread.
 
+<p align="center"><img src="docs/images/pipeline.png" alt="little-gpu core pipeline" width="560"></p>
+
 | Stage | What happens |
 |---|---|
 | **IF** | The fetcher owns the PC. It looks the PC up in the shared instruction cache; on a miss it fetches from program memory. It fetches ahead as soon as ID accepts an instruction. |
@@ -96,8 +100,11 @@ Design choices worth knowing:
 ## Shared instruction cache
 
 A fetch from program memory takes 5 cycles. The request is registered at every hop:
-fetcher → controller → memory → controller → fetcher. Both cores also share a single channel. The
-cache (`src/icache.sv`, instantiated in `src/gpu.sv`) removes that bottleneck on a hit:
+fetcher → controller → memory → controller → fetcher. Both cores also share a single channel.
+
+<p align="center"><img src="docs/images/fetch_cycle.png" alt="A program-memory fetch takes 5 cycles" width="560"></p>
+
+The cache (`src/icache.sv`, instantiated in `src/gpu.sv`) removes that bottleneck on a hit:
 
 - 32 entries × 16 bits, direct-mapped, with the full address stored as the tag.
 - One combinational lookup port per core: a hit loads the instruction on the next clock edge.
@@ -159,6 +166,12 @@ All numbers are for 2 cores × 4 threads, on the same test kernels for every des
 | rowsum | 1050 | 929 | 363 | **288** |
 | big_body | 1473 | 1335 | 880 | **492** |
 | partial_block | hangs | 275 | 203 | **125** |
+| *Speedup (geometric mean, 9 kernels)* | 1× | 1.39× | 1.85× | **2.61×** |
+
+<p align="center"><img src="docs/images/speedup_by_kernel.png" alt="Speedup in cycles over the original tiny-gpu, per kernel" width="560"></p>
+
+The chart splits the pipeline into its stall-only and forwarding versions; without the cache they
+take the same number of cycles, because fetch spaces instructions further apart than any hazard.
 
 The pipeline alone helps memory-bound kernels, but every instruction still waits about 5 cycles to
 be fetched. The cache lets loops run at one fetch per cycle, and sharing it helps every kernel that
@@ -220,6 +233,12 @@ limit. Notable ones:
 - `big_body`: a 39-instruction loop, larger than the 32-entry cache.
 - `saxpy`: 32 threads = 8 blocks, so the cache staying warm across blocks matters.
 
+Run every kernel:
+
+```bash
+for k in matadd matmul sum4_global sum4_shared saxpy forwarding matmul_4x4 rowsum big_body partial_block; do make test_$k; done
+```
+
 Unit testbenches (plain SystemVerilog, self-checking):
 
 ```bash
@@ -232,6 +251,37 @@ Each run writes a log to `test/logs` with the initial and final data memory and 
 the pipeline: PC, fetcher state, the instruction in ID, valid and `rd` for EX/MEM/WB, `mem_busy`,
 and per-thread operands, ALU output and LSU state.
 
+# Synthesis in Vivado
+
+`vivado/create_project.tcl` creates a Vivado project for the xc7z020clg400-1 that links the RTL in
+`src/` rather than copying it, with `gpu` as the top module. From Vivado's Tcl console:
+
+```tcl
+source <path-to-repo>/vivado/create_project.tcl
+```
+
+The project goes to `vivado/project/` (gitignored) unless `LITTLE_GPU_PROJ_DIR` is set. On WSL, set
+it to a path on a Windows drive, because Vivado is unreliable with a project on `\\wsl.localhost`.
+
+# Repository layout
+
+```
+src/            RTL (SystemVerilog)
+  gpu.sv          top level: dispatcher, DCR, memory controllers, shared I-cache, cores
+  core.sv         5-stage pipeline, organised by stage
+  fetcher.sv      PC and instruction fetch      icache.sv     shared instruction cache
+  decoder.sv      instruction decode            registers.sv  per-thread register file
+  alu.sv          per-thread ALU                lsu.sv        per-thread load/store unit
+  branch.sv       NZP registers, branch resolve forward.sv    operand forwarding
+  if_id.sv, id_ex.sv, ex_mem.sv, mem_wb.sv      pipeline registers
+  controller.sv   memory controller             dispatch.sv   block dispatcher
+  dcr.sv          device control register       hazard.sv     stall-only hazard unit (unused)
+test/           cocotb kernels (test_*.py) and helpers (assembler, memory model, trace logger)
+test/unit/      self-checking SystemVerilog testbenches
+vivado/         Vivado project script
+docs/images/    figures used in this README
+```
+
 # Limitations
 
 - **No branch divergence.** All threads must take the same branch; the core follows thread 0.
@@ -240,7 +290,6 @@ and per-thread operands, ALU output and LSU state.
 - **Small address space.** 8-bit data and addresses; only 128 bytes of global data are addressable,
   because bit 7 selects shared memory.
 - **Power figures are estimates** without simulation switching activity.
-- The GDS files in `gds/` are from the original tiny-gpu tapeout, not from this design.
 
 # Credits
 

@@ -8,3 +8,4 @@ gds/**/*.gltf
 results.xml
 .venv/
 handoff.md
+vivado/project/

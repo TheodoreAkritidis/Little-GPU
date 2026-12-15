@@ -1,4 +1,4 @@
-.PHONY: test compile
+.PHONY: compile
 
 export LIBPYTHON_LOC=$(shell cocotb-config --libpython)
 
@@ -18,11 +18,6 @@ compile:
 
 compile_%:
 	sv2v -w build/$*.v src/$*.sv
-
-# TODO: Get gtkwave visualizaiton
-
-show_%: %.vcd %.gtkw
-	gtkwave $^
 
 # Unit test a single module: make unit_hazard  (src/hazard.sv + test/unit/tb_hazard.sv)
 unit_%:
